@@ -32,6 +32,7 @@ import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.NotWritablePropertyException;
 import org.springframework.beans.PropertyValues;
 import org.springframework.expression.spel.SpelEvaluationException;
+import org.springframework.expression.spel.SpelMessage;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.format.support.DefaultFormattingConversionService;
@@ -116,6 +117,85 @@ class MapDataBinderUnitTests {
 		assertThatExceptionOfType(NotWritablePropertyException.class) //
 				.isThrownBy(() -> accessor.setPropertyValue("fooBar[T(java.lang.String)]", null)) //
 				.withCauseInstanceOf(SpelEvaluationException.class);
+	}
+
+	@Test // GH-3495
+	void acceptsValuesWithinConfiguredMaxCollectionSize() {
+
+		MapDataBinder dataBinder = new MapDataBinder(Bar.class, new DefaultFormattingConversionService());
+		dataBinder.setAutoGrowCollectionLimit(300);
+		var accessor = dataBinder.getPropertyAccessor();
+
+		accessor.setPropertyValue("fooBar[299]", "Spring");
+
+		assertThat((Collection<?>) dataBinder.getTarget().get("fooBar")).hasSize(300);
+	}
+
+	@Test // GH-3495
+	void rejectsValuesBeyondConfiguredMaxCollectionSize() {
+
+		var accessor = new MapDataBinder(Bar.class, new DefaultFormattingConversionService())
+				.getPropertyAccessor();
+
+		assertThatNoException().isThrownBy(() -> accessor.setPropertyValue("fooBar[299]", "Spring"));
+
+		assertThatExceptionOfType(NotWritablePropertyException.class) //
+				.isThrownBy(() -> accessor.setPropertyValue("fooBar[2000]", "Spring")) //
+				.withCauseInstanceOf(SpelEvaluationException.class);
+	}
+
+	@Test // GH-3495
+	void considersCollectionSizeLimitHandedToConstructor() {
+
+		var rejecting = new MapDataBinder(Bar.class, new DefaultFormattingConversionService(), 10);
+
+		assertThatExceptionOfType(NotWritablePropertyException.class) //
+				.isThrownBy(() -> rejecting.getPropertyAccessor().setPropertyValue("fooBar[10]", "Spring")) //
+				.withCauseInstanceOf(SpelEvaluationException.class);
+		assertThat((Collection<?>) rejecting.getTarget().get("fooBar")).isNullOrEmpty();
+
+		var accepting = new MapDataBinder(Bar.class, new DefaultFormattingConversionService(), 10);
+		accepting.getPropertyAccessor().setPropertyValue("fooBar[9]", "Spring");
+
+		assertThat((Collection<?>) accepting.getTarget().get("fooBar")).hasSize(10);
+	}
+
+	@Test // GH-3495
+	void doesNotGrowCollectionBeyondDefaultLimitOnBind() {
+
+		assertThat((Collection<?>) bind(Bar.class, "fooBar[100000]").get("fooBar")).isNullOrEmpty();
+		assertThat((Collection<?>) bind(Bar.class, "fooBar[1024]").get("fooBar")).isNullOrEmpty();
+		assertThat((Collection<?>) bind(Bar.class, "fooBar[1023]").get("fooBar")).hasSize(1024);
+	}
+
+	@Test // GH-3495
+	void rejectsExpressionContainingAssignment() {
+
+		var accessor = new MapDataBinder(Bar.class, new DefaultFormattingConversionService())
+				.getPropertyAccessor();
+
+		assertThatExceptionOfType(NotWritablePropertyException.class) //
+				.isThrownBy(() -> accessor.setPropertyValue("fooBar[fooBar=0]", "Spring")) //
+				.withCauseInstanceOf(SpelEvaluationException.class) //
+				.satisfies(it -> assertThat(((SpelEvaluationException) it.getCause()).getMessageCode())
+						.isEqualTo(SpelMessage.NOT_ASSIGNABLE));
+
+		assertThatExceptionOfType(NotWritablePropertyException.class) //
+				.isThrownBy(() -> accessor.setPropertyValue("fooBar[fooBar++]", "Spring")) //
+				.withCauseInstanceOf(SpelEvaluationException.class) //
+				.satisfies(it -> assertThat(((SpelEvaluationException) it.getCause()).getMessageCode())
+						.isEqualTo(SpelMessage.NOT_ASSIGNABLE));
+	}
+
+	private static Map<String, Object> bind(Class<?> type, String propertyName) {
+
+		var values = new MutablePropertyValues();
+		values.add(propertyName, "Spring");
+
+		var binder = new MapDataBinder(type, new DefaultFormattingConversionService());
+		binder.bind(values);
+
+		return binder.getTarget();
 	}
 
 	private static Map<String, Object> bind(PropertyValues values) {

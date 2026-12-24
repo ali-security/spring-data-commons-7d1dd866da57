@@ -17,12 +17,18 @@ package org.springframework.data.web;
 
 import static org.assertj.core.api.Assertions.*;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.core.SpringProperties;
 import org.springframework.core.convert.support.DefaultConversionService;
+import org.springframework.data.projection.TargetAware;
 import org.springframework.data.web.ProjectingJackson2HttpMessageConverterUnitTests.SampleInterface;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.ServletWebRequest;
 
 /**
  * Unit tests for {@link ProxyingHandlerMethodArgumentResolver}.
@@ -72,8 +78,54 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		assertThat(resolver.supportsParameter(parameter)).isFalse();
 	}
 
+	@Test // GH-3495
+	void limitsCollectionSizeWhenBindingProjectedPayload() throws Exception {
+
+		assertThat(bindValues(resolver, "values[100000]")).isNullOrEmpty();
+		assertThat(bindValues(resolver, "values[1023]")).hasSize(1024);
+	}
+
+	@Test // GH-3495
+	void considersCollectionSizeLimitConfiguredAsSpringProperty() throws Exception {
+
+		SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, "10");
+
+		try {
+
+			var resolver = new ProxyingHandlerMethodArgumentResolver(() -> new DefaultConversionService(), true);
+
+			assertThat(bindValues(resolver, "values[10]")).isNullOrEmpty();
+			assertThat(bindValues(resolver, "values[9]")).hasSize(10);
+		} finally {
+			SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, null);
+		}
+	}
+
+	private static Collection<?> bindValues(ProxyingHandlerMethodArgumentResolver resolver, String parameterName)
+			throws Exception {
+
+		var request = new MockHttpServletRequest();
+		request.addParameter(parameterName, "Spring");
+
+		var method = Controller.class.getMethod("with", CollectionPayload.class);
+		var parameter = new MethodParameter(method, 0);
+
+		var result = resolver.createAttribute("payload", parameter, null, new ServletWebRequest(request));
+
+		assertThat(result).isInstanceOf(TargetAware.class);
+
+		var target = (Map<?, ?>) ((TargetAware) result).getTarget();
+
+		return (Collection<?>) target.get("values");
+	}
+
 	@ProjectedPayload
 	interface AnnotatedInterface {}
+
+	@ProjectedPayload
+	interface CollectionPayload {
+		List<String> getValues();
+	}
 
 	interface UnannotatedInterface {}
 
@@ -86,5 +138,7 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		void with(SampleInterface param);
 
 		void with(List<Object> param);
+
+		void with(CollectionPayload param);
 	}
 }
